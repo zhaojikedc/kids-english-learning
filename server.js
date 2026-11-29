@@ -7,7 +7,9 @@
  * 数据仍写在本机 data/ 和课本图片目录，方便 node server.js 开发。
  * DeepSeek 密钥只从环境变量或本机 ~/.dsh/.credentials.yaml 读取，仓库里不能有密钥。
  * Worker 不会读这个文件。
- * 语音转到本机 faster-whisper（默认 http://127.0.0.1:8788），不走 DeepSeek。
+ * 本机开发可以把语音转到可选的 faster-whisper（默认 http://127.0.0.1:8788）。
+ * 线上 Cloudflare 不需要这个进程：Worker 在没有 WHISPER_URL 时用 Workers AI。
+ * 语音不走 DeepSeek。
  */
 
 const http = require("http");
@@ -16,7 +18,7 @@ const path = require("path");
 const { handleApi, BODY_LIMIT } = require("./lib/route");
 const { createFsStore } = require("./lib/store-fs");
 const { complete } = require("./lib/deepseek");
-const { transcribe, WAV_MAX_BYTES } = require("./lib/asr");
+const { createTranscriber, WAV_MAX_BYTES } = require("./lib/asr");
 const { safeImageName } = require("./lib/core");
 
 const ROOT = __dirname;
@@ -207,12 +209,11 @@ function createLocalServer(options) {
       readBytes: () => readBytes(req, WAV_MAX_BYTES),
       store: store,
       complete: opts.complete || ((payload, timeoutMs) => complete(apiKey, payload, timeoutMs)),
-      transcribe: opts.transcribe || ((bytes, options) => transcribe(whisperUrl, bytes, {
-        timeoutMs: options && options.timeoutMs,
-        language: options && options.language,
-        final: !!(options && options.final),
-        token: whisperToken
-      }))
+      transcribe: opts.transcribe || createTranscriber({
+        whisperUrl: whisperUrl,
+        token: whisperToken,
+        ai: opts.ai
+      })
     });
     if (result) {
       sendJSON(res, result.status, result.json);
@@ -258,7 +259,7 @@ if (require.main === module) {
   server.listen(PORT, HOST, () => {
     console.log("小树英语服务已启动: http://" + HOST + ":" + PORT +
       "  model=" + MODEL + "  key=" + (apiKey ? "已加载" : "缺失") +
-      "  whisper=" + WHISPER_URL);
+      "  whisper=" + WHISPER_URL + "（本机可选；线上默认用 Workers AI）");
   });
 }
 

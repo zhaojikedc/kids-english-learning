@@ -161,7 +161,7 @@
     };
   }
 
-  // 一边说一边把「这句话到目前为止」再转写一次。faster-whisper 没有流式接口。
+  // 一边说一边把「这句话到目前为止」再转写一次。Whisper 没有流式接口，只能整段重转写。
   var SPEECH_PARTIAL_SEC = 0.85;
   var SPEECH_PARTIAL_GAP_MS = 900;
   var SPEECH_SILENCE_MS = 1300;

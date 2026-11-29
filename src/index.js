@@ -1,7 +1,7 @@
 import { handleApi, BODY_LIMIT } from "../lib/route.js";
 import { createD1Store } from "../lib/store-d1.js";
 import { complete } from "../lib/deepseek.js";
-import { transcribe, WAV_MAX_BYTES } from "../lib/asr.js";
+import { createTranscriber, WAV_MAX_BYTES } from "../lib/asr.js";
 import { safeImageName } from "../lib/core.js";
 
 function jsonResponse(result) {
@@ -127,11 +127,11 @@ async function handle(request, env) {
     readBytes: () => readBytes(request, WAV_MAX_BYTES),
     store: createD1Store(env.DB, env.BUCKET),
     complete: (payload, timeoutMs) => complete(apiKey, payload, timeoutMs),
-    transcribe: (bytes, options) => transcribe(secretValue(env, "WHISPER_URL"), bytes, {
-      timeoutMs: options && options.timeoutMs,
-      language: options && options.language,
-      final: !!(options && options.final),
-      token: secretValue(env, "WHISPER_TOKEN")
+    // 没设置 WHISPER_URL 时走 Workers AI。访问码在 handleApi 里先检查，通过后才转写。
+    transcribe: createTranscriber({
+      whisperUrl: secretValue(env, "WHISPER_URL"),
+      token: secretValue(env, "WHISPER_TOKEN"),
+      ai: env.AI
     })
   });
 

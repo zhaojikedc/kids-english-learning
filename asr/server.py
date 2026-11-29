@@ -11,13 +11,13 @@ faster-whisper 的 WhisperModel.transcribe 一次转写一整段音频，没有�
 
 默认模型是 mobiuslabsgmbh/faster-whisper-large-v3-turbo
 （faster-whisper 里的名字是 large-v3-turbo，别名 turbo）。
-它能听中文和英文。服务要跑在一台常开的电脑上，不能放进 Cloudflare Worker。
+它能听中文和英文。这是可选的本机开发服务，线上不需要。
+线上 Worker 在没有 WHISPER_URL 时直接调用 Workers AI。
 
     pip install -r asr/requirements.txt
     python3 asr/server.py
 
 默认只听 127.0.0.1:8788。本机的 node server.js 会把 /api/transcribe 转到这里。
-线上的 Worker 够不到这台机器的本机端口，要把 WHISPER_URL 设成 Worker 能访问的地址。
 如果设置了 WHISPER_TOKEN，请求必须带 Authorization: Bearer。不要把口令写进仓库。
 """
 
