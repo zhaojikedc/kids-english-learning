@@ -13,7 +13,16 @@ const { createFsStore } = require("./lib/store-fs");
 const { createD1Store } = require("./lib/store-d1");
 const { createLocalServer } = require("./server");
 const { complete } = require("./lib/deepseek");
-const { validateWav, transcribe, WHISPER_PATH, ASR_TIMEOUT_MS, WAV_MAX_BYTES } = require("./lib/asr");
+const {
+  validateWav,
+  transcribe,
+  transcribeWithWorkersAi,
+  createTranscriber,
+  WHISPER_PATH,
+  WORKERS_AI_WHISPER,
+  ASR_TIMEOUT_MS,
+  WAV_MAX_BYTES
+} = require("./lib/asr");
 
 let pass = 0;
 function ok(name, fn) {
@@ -568,6 +577,151 @@ async function main() {
     }
   });
 
+  await ok("没有 WHISPER_URL 时用 Workers AI 转写，锁定语言且不翻译", async () => {
+    const wav = makeWav({ seconds: 0.25 });
+    const offsetWav = Buffer.concat([Buffer.from("XXXX"), wav]).subarray(4);
+    const asrSrc = fs.readFileSync(path.join(__dirname, "lib", "asr.js"), "utf8");
+    const workerSrc = fs.readFileSync(path.join(__dirname, "src", "index.js"), "utf8");
+    const wranglerSrc = fs.readFileSync(path.join(__dirname, "wrangler.jsonc"), "utf8");
+    assert.strictEqual(WORKERS_AI_WHISPER, "@cf/openai/whisper-large-v3-turbo");
+    assert.ok(asrSrc.includes(WORKERS_AI_WHISPER));
+    assert.ok(asrSrc.includes('task: "transcribe"'));
+    assert.ok(!asrSrc.includes("translate"));
+    assert.ok(!asrSrc.includes("api.deepseek.com"));
+    assert.ok(!asrSrc.includes("api.cloudflare.com"));
+    assert.ok(workerSrc.includes("env.AI"));
+    assert.ok(workerSrc.includes("createTranscriber"));
+    assert.ok(!workerSrc.includes("127.0.0.1:8788"));
+    assert.ok(!workerSrc.includes("api.deepseek.com"));
+    assert.ok(wranglerSrc.includes('"binding": "AI"'));
+
+    let fetches = 0;
+    const original = global.fetch;
+    global.fetch = async () => {
+      fetches += 1;
+      throw new Error("production must not fetch a whisper server");
+    };
+    try {
+      let seen = null;
+      const ai = {
+        async run(model, input, options) {
+          seen = { model: model, input: input, signal: options && options.signal };
+          const text = input.language === "zh" ? "我喜欢苹果" : "I like apples";
+          return { text: text, word_count: 3 };
+        }
+      };
+
+      const english = await transcribeWithWorkersAi(ai, offsetWav, { language: "en", timeoutMs: 1000 });
+      assert.strictEqual(english.ok, true);
+      assert.strictEqual(english.text, "I like apples");
+      assert.strictEqual(seen.model, WORKERS_AI_WHISPER);
+      assert.strictEqual(seen.input.task, "transcribe");
+      assert.strictEqual(seen.input.language, "en");
+      assert.deepStrictEqual(Object.keys(seen.input).sort(), ["audio", "language", "task"]);
+      assert.ok(seen.signal instanceof AbortSignal);
+      assert.ok(Buffer.from(seen.input.audio, "base64").equals(wav));
+      assert.strictEqual(Buffer.from(seen.input.audio, "base64").subarray(0, 4).toString("ascii"), "RIFF");
+
+      const chinese = await transcribeWithWorkersAi(ai, wav, { language: "zh", task: "translate", timeoutMs: 1000 });
+      assert.strictEqual(chinese.ok, true);
+      assert.strictEqual(chinese.text, "我喜欢苹果");
+      assert.strictEqual(seen.input.task, "transcribe");
+      assert.strictEqual(seen.input.language, "zh");
+
+      const unlocked = await transcribeWithWorkersAi(ai, wav, { language: "auto", timeoutMs: 1000 });
+      assert.strictEqual(unlocked.ok, false);
+      assert.strictEqual(unlocked.status, 400);
+      const missingAi = await transcribeWithWorkersAi(null, wav, { language: "en", timeoutMs: 1000 });
+      assert.strictEqual(missingAi.ok, false);
+      assert.strictEqual(missingAi.status, 500);
+      assert.match(missingAi.error, /语音识别服务/);
+
+      const badResponse = await transcribeWithWorkersAi({
+        async run() { return { error: "no text" }; }
+      }, wav, { language: "en", timeoutMs: 1000 });
+      assert.strictEqual(badResponse.ok, false);
+      assert.strictEqual(badResponse.status, 502);
+
+      const timed = await transcribeWithWorkersAi({
+        async run() {
+          const err = new Error("timed out");
+          err.name = "TimeoutError";
+          throw err;
+        }
+      }, wav, { language: "en", timeoutMs: 1000 });
+      assert.strictEqual(timed.ok, false);
+      assert.strictEqual(timed.status, 504);
+      assert.strictEqual(timed.error, "识别超时");
+
+      const busy = await transcribeWithWorkersAi({
+        async run() {
+          const err = new Error("rate limit");
+          err.status = 429;
+          throw err;
+        }
+      }, wav, { language: "zh", timeoutMs: 1000 });
+      assert.strictEqual(busy.ok, false);
+      assert.strictEqual(busy.status, 429);
+      assert.strictEqual(busy.error, "识别太忙，稍后再试");
+
+      let aiCalls = 0;
+      const gated = createTranscriber({
+        whisperUrl: "",
+        ai: {
+          async run() {
+            aiCalls += 1;
+            return { text: "secret" };
+          }
+        }
+      });
+      const hidden = await handleApi(ctxFor(store, { pathname: "/api/access", isPublic: false }));
+      const denied = await handleApi(ctxFor(store, {
+        method: "POST",
+        pathname: "/api/transcribe",
+        isPublic: true,
+        headers: { "x-access-code": "000000", "x-speech-lang": "en" },
+        readBytes: async () => ({ ok: true, value: wav }),
+        transcribe: gated
+      }));
+      assert.strictEqual(denied.status, 401);
+      assert.strictEqual(aiCalls, 0);
+      const allowed = await handleApi(ctxFor(store, {
+        method: "POST",
+        pathname: "/api/transcribe",
+        isPublic: true,
+        headers: { "x-access-code": hidden.json.code, "x-speech-lang": "en", "x-speech-final": "1" },
+        readBytes: async () => ({ ok: true, value: wav }),
+        transcribe: gated
+      }));
+      assert.strictEqual(allowed.status, 200);
+      assert.strictEqual(allowed.json.text, "secret");
+      assert.strictEqual(aiCalls, 1);
+
+      let urlCalls = 0;
+      global.fetch = async (url) => {
+        urlCalls += 1;
+        return new Response(JSON.stringify({ text: "from local" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      };
+      const preferUrl = createTranscriber({
+        whisperUrl: "http://127.0.0.1:8788",
+        token: "",
+        ai: {
+          async run() { throw new Error("workers ai should not run when WHISPER_URL is set"); }
+        }
+      });
+      const local = await preferUrl(wav, { language: "en", final: false, timeoutMs: 1000 });
+      assert.strictEqual(local.ok, true);
+      assert.strictEqual(local.text, "from local");
+      assert.strictEqual(urlCalls, 1);
+      assert.strictEqual(fetches, 0);
+    } finally {
+      global.fetch = original;
+    }
+  });
+
   await ok("页面把录音发给转写接口，不再使用浏览器语音识别", () => {
     const app = fs.readFileSync(path.join(__dirname, "public", "app.js"), "utf8");
     const html = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8");
@@ -592,15 +746,15 @@ async function main() {
     assert.ok(!app.includes("再说一次结束"));
     assert.ok(!app.includes("中英文自动识别"));
     assert.ok(!app.includes("api.deepseek.com"));
-    assert.ok(html.includes("app.js?v=61"));
-    assert.ok(html.includes("logic.js?v=59"));
+    assert.ok(html.includes("app.js?v=62"));
+    assert.ok(html.includes("logic.js?v=60"));
     assert.ok(html.includes("lang-toggle"));
     assert.ok(html.includes("English"));
     assert.ok(!html.includes("中英文自动识别"));
     assert.ok(!html.includes("再说一次结束"));
-    assert.ok(sw.includes("xiaoshu-english-v57"));
-    assert.ok(sw.includes("/app.js?v=61"));
-    assert.ok(sw.includes("/logic.js?v=59"));
+    assert.ok(sw.includes("xiaoshu-english-v58"));
+    assert.ok(sw.includes("/app.js?v=62"));
+    assert.ok(sw.includes("/logic.js?v=60"));
   });
 
   await ok("聊天和识图请求关掉思考模式，并使用当前官方模型", async () => {

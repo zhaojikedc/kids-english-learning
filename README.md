@@ -23,14 +23,14 @@ DEEPSEEK_API_KEY="你的密钥" node server.js
 - 卡片等运行数据写在 `data/`（已忽略，不要提交）。课本图片写到 `~/Desktop/个人知识库/05-课本图片`。周总结 Markdown 写到 `~/Desktop/个人知识库/03-项目/小树英语`。
 - 本机直接打开时，看板「外网访问」能看到访问码。请求如果带了 `x-forwarded-for` 或 `cf-connecting-ip`（例如 cloudflared 临时隧道），接口就要求 `x-access-code`。
 
-语音识别另开一个进程，不在这个 Node 服务里跑模型：
+线上语音在 Cloudflare Worker 里用 Workers AI 完成，不需要家里的电脑，也不需要另开 Python。本机如果要试麦克风，可以另开可选的 faster-whisper：
 
 ```bash
 pip install -r asr/requirements.txt
 python3 asr/server.py
 ```
 
-它默认听 `127.0.0.1:8788`。`node server.js` 会把 `/api/transcribe` 转到这个地址。第一次启动会从 Hugging Face 下载模型。
+它默认听 `127.0.0.1:8788`。`node server.js` 在本机开发时会把 `/api/transcribe` 转到这个地址。第一次启动会从 Hugging Face 下载模型。不跑这个进程时，本机的语音接口会失败；线上不依赖它。
 
 自测：
 
@@ -50,18 +50,27 @@ npm test
 | `DB` | D1 | `kids-english-learning` | 卡片、聊天、日志、档案、周总结、默认设置、识图任务。没设置 `ACCESS_CODE` 时，自动生成的访问码也在这里 |
 | `BUCKET` | R2 | `kids-english-learning` | 课本页图片 `images/`，周总结 `knowledge-base/weekly/`，以后的知识库文档放 `knowledge-base/docs/` |
 | `ASSETS` | Workers 静态资源 | `public/` | 页面、脚本、样式、图标 |
+| `AI` | Workers AI | | 语音转写。代码里固定调用 `@cf/openai/whisper-large-v3-turbo` |
 | `MODEL` | 变量 | `deepseek-flash` | 聊天模型，不是密钥 |
 | `OCR_MODEL` | 变量 | `deepseek-flash` | 识图模型，不是密钥。官方当前带视觉的模型是 `deepseek-flash`；`deepseek-chat` 已不在模型列表里 |
 | `DEEPSEEK_API_KEY` | Secret | | DeepSeek 密钥，只给聊天和识图用。用 `wrangler secret put` 或 `--secrets-file` 设置 |
 | `ACCESS_CODE` | Secret，可选 | | 公网访问码。不设置时，第一次需要校验的请求会在 D1 里生成一个 6 位数 |
-| `WHISPER_URL` | Secret 或变量 | | faster-whisper 服务的根地址，例如 `https://你的语音机器`。Worker 没有这个地址就不会转写。不要写进仓库 |
-| `WHISPER_TOKEN` | Secret，可选 | | 语音服务如果设置了口令，Worker 用它访问。不要写进仓库 |
+| `WHISPER_URL` | Secret，可选 | | 只有还想改回自建 faster-whisper 时才设置。不设置就用 Workers AI。生产环境不要设置。不要写进仓库 |
+| `WHISPER_TOKEN` | Secret，可选 | | 仅在使用自建语音服务且该服务设了口令时需要。不要写进仓库 |
 
 聊天和识图都走官方 `https://api.deepseek.com/chat/completions`，并带上 `thinking: { type: "disabled" }`。不传这个字段时，官方接口默认先思考再回答；非流式要等思考结束，页面会在答案出来前显示超时。日常复习不需要思考模式。页面等聊天的时间略长于服务端的 240 秒，这样服务端自己的超时能回到页面上，而不是页面先掐断。
 
-语音输入不走浏览器自带的语音识别，也不走 DeepSeek。页面上麦克风旁边有「中文 / English」。点一下麦克风，或者说的时候按住，手机把声音录成 16-bit PCM WAV（16 kHz、单声道）。一边说，一边把「这一句到目前为止」的音频交给 `/api/transcribe`，输入框里的字会跟着变。停顿一下就结束，字留在输入框里，不会自动发送。这个接口和其他 `/api/*` 一样要访问码。Worker 不转码，只把文件转到自建的 faster-whisper。模型是 `mobiuslabsgmbh/faster-whisper-large-v3-turbo`（faster-whisper 里的 `large-v3-turbo`）。`task` 固定为 `transcribe`，`language` 只用页面选的 `en` 或 `zh`，不自动检测，也不翻译。
+语音输入不走浏览器自带的语音识别，也不走 DeepSeek。页面上麦克风旁边有「中文 / English」。点一下麦克风，或者说的时候按住，手机把声音录成 16-bit PCM WAV（16 kHz、单声道）。一边说，一边把「这一句到目前为止」的音频交给 `/api/transcribe`，输入框里的字会跟着变。停顿一下就结束，字留在输入框里，不会自动发送。这个接口和其他 `/api/*` 一样要访问码。
 
-这个模型跑在 Worker 外面的一台常开电脑上，入口是 `asr/server.py`。本机开发时它听 `127.0.0.1:8788`。线上要把 `WHISPER_URL` 设成 Worker 能够访问的地址（家里的电脑配一个隧道，或一台小服务器）。手机仍然只打开原来的网页，不会直接连语音端口。语音服务默认只绑本机；如果要让 Worker 从公网连过来，设置 `WHISPER_TOKEN`，不要把 8788 端口裸露在网上。音频不落盘。
+线上没设置 `WHISPER_URL` 时，Worker 在访问码通过之后直接调用绑定的 Workers AI。模型是 `@cf/openai/whisper-large-v3-turbo`。`task` 固定为 `transcribe`，`language` 只用页面选的 `en` 或 `zh`，不自动检测，也不翻译。英文说出来是英文，中文说出来是中文。Worker 不解码音频，只把浏览器已经录好的 WAV 按[官方输入格式](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/)编成 base64。音频不落盘。不需要家里的电脑，也不需要 `asr/server.py`。
+
+如果以前用 `wrangler secret put WHISPER_URL` 指到过家里的机器，部署后要删掉这个 secret，否则请求还会去找那台机器：
+
+```bash
+npx wrangler secret delete WHISPER_URL
+```
+
+`asr/server.py` 只留给本机开发。它默认听 `127.0.0.1:8788`。要让 Worker 或 `wrangler dev` 改走这台可选服务，才设置 `WHISPER_URL`。服务如果设了口令，再设置 `WHISPER_TOKEN`，不要把 8788 端口裸露在网上。
 
 Workers 有日志和 trace（`observability` 已打开）。
 
@@ -95,6 +104,7 @@ npx wrangler d1 migrations apply kids-english-learning --remote
 # .dev.vars 示例（不要提交真实内容）
 # DEEPSEEK_API_KEY=...
 # ACCESS_CODE=家里自己定的一串
+# 语音不用写。线上用 Workers AI。下面两项只给可选的本机 faster-whisper。
 # WHISPER_URL=http://127.0.0.1:8788
 # WHISPER_TOKEN=如果语音服务设了口令再写
 npx wrangler deploy --secrets-file .dev.vars
@@ -159,8 +169,8 @@ R2 桶 `kids-english-learning` 的前缀：
 - `public/`：页面。`server.js` 和 Worker 都从这里发静态文件。
 - `server.js`：本地 Node 服务。
 - `src/index.js`：Worker 入口。
-- `lib/`：两边共用的接口、识图、语音转发和存储。
-- `asr/`：自建 faster-whisper 服务。不部署到 Worker。
+- `lib/`：两边共用的接口、识图、语音和存储。
+- `asr/`：可选的本机 faster-whisper。不部署到 Worker，线上语音不需要它。
 - `migrations/`：D1 表结构和默认设置。
 - `mac/`：原来的 macOS LaunchAgent，路径是那台 Mac 上的。开机自启和 cloudflared 临时隧道都不是线上的跑法，仓库里也没有 `bin/cloudflared`。
 - `启动小树英语.command`：在 Mac 上双击，执行 `node server.js` 并打开浏览器。

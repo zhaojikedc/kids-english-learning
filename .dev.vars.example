@@ -4,6 +4,7 @@
 
 DEEPSEEK_API_KEY=
 ACCESS_CODE=
-# 语音服务。`npx wrangler dev` 会读这里。本机 python3 asr/server.py 默认就是这个地址。
+# 线上语音走 Workers AI，不需要下面两项，也不需要家里的电脑。
+# 只有本机还想用 python3 asr/server.py 时才取消注释。不要把地址或口令提交到仓库。
 # WHISPER_URL=http://127.0.0.1:8788
 # WHISPER_TOKEN=
