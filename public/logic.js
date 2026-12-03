@@ -176,13 +176,20 @@
 
   function englishVoiceReady(text) {
     var words = englishVoiceWords(text);
-    if (words.length < 3 || new Set(words).size < 3 || !/[.!?]["'”’)]*\s*$/.test(text)) return false;
-    return !/^(?:a|an|the|and|or|but|because|if|to|of|for|with|in|on|at|my|your|is|are|am|can|will)$/
-      .test(words[words.length - 1]);
+    if (words.length < 3 || new Set(words).size < 3) return false;
+    if (/^(?:a|an|the|and|or|but|because|if|to|of|for|with|in|on|at|my|your|is|are|am|was|were|can|will|um|uh)$/
+      .test(words[words.length - 1])) return false;
+    if (/[.!?]["'”’)]*\s*$/.test(text)) return true;
+
+    // Whisper 有时省略句末标点。只放行有明显主谓结构的常见句式。
+    var normalized = words.join(" ");
+    return /^(?:i|you|we|they|he|she|it) (?:am|is|are|was|were|have|has|like|likes|love|loves|want|wants|need|needs|see|sees|saw|know|knows|think|thinks|play|plays|played|eat|eats|ate|read|reads|went|made|did|can|will) .+/
+      .test(normalized)
+      || /^(?:what|where|when|why|how|who) (?:is|are|was|were|do|does|did|can|will) .+/.test(normalized);
   }
 
   function englishVoicePauseMs(text, spokenMs) {
-    if (!englishVoiceReady(text)) return 2400;
+    if (!englishVoiceReady(text) || !/[.!?]["'”’)]*\s*$/.test(text)) return 2400;
     var msPerWord = spokenMs / englishVoiceWords(text).length;
     return Math.round(Math.max(1500, Math.min(2400, 850 + 2 * msPerWord)));
   }
