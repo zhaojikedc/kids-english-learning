@@ -1,11 +1,11 @@
 /* 小树英语 · 离线壳 */
-const CACHE = "xiaoshu-english-v59";
+const CACHE = "xiaoshu-english-v60";
 const CORE = [
   "/",
   "/index.html",
   "/styles.css?v=59",
-  "/app.js?v=63",
-  "/logic.js?v=60",
+  "/app.js?v=64",
+  "/logic.js?v=61",
   "/avatar.svg",
   "/icon-192.png",
   "/icon-512.png"

@@ -60,7 +60,7 @@ npm test
 
 聊天和识图都走官方 `https://api.deepseek.com/chat/completions`，并带上 `thinking: { type: "disabled" }`。不传这个字段时，官方接口默认先思考再回答；非流式要等思考结束，页面会在答案出来前显示超时。日常复习不需要思考模式。页面等聊天的时间略长于服务端的 240 秒，这样服务端自己的超时能回到页面上，而不是页面先掐断。
 
-语音输入不走浏览器自带的语音识别，也不走 DeepSeek。页面上麦克风旁边有「中文 / English」。点一下麦克风，或者说的时候按住，手机把声音录成 16-bit PCM WAV（16 kHz、单声道）。一边说，一边把「这一句到目前为止」的音频交给 `/api/transcribe`，输入框里的字会跟着变。停顿一下就结束，字留在输入框里，不会自动发送。这个接口和其他 `/api/*` 一样要访问码。
+语音输入不走浏览器自带的语音识别，也不走 DeepSeek。页面上麦克风旁边有「中文 / English」。点一下麦克风，或者说的时候按住，手机把声音录成 16-bit PCM WAV（16 kHz、单声道）。一边说，一边把「这一句到目前为止」的音频交给 `/api/transcribe`，输入框里的字会跟着变。点按麦克风说英文时，页面会根据说话节奏等待约 1.5–2.4 秒。转写看起来是完整句子时会自动发送，单词或片段留在输入框里。按住说话、中文输入和跟读仍可手动处理。这个接口和其他 `/api/*` 一样要访问码。
 
 线上没设置 `WHISPER_URL` 时，Worker 在访问码通过之后直接调用绑定的 Workers AI。模型是 `@cf/openai/whisper-large-v3-turbo`。`task` 固定为 `transcribe`，`language` 只用页面选的 `en` 或 `zh`，不自动检测，也不翻译。英文说出来是英文，中文说出来是中文。Worker 不解码音频，只把浏览器已经录好的 WAV 按[官方输入格式](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/)编成 base64。音频不落盘。不需要家里的电脑，也不需要 `asr/server.py`。
 
