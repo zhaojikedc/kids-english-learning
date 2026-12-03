@@ -742,19 +742,19 @@ async function main() {
     assert.ok(app.includes("function completeTalk"));
     const complete = app.slice(app.indexOf("function completeTalk"), app.indexOf("function pumpTalk"));
     assert.ok(complete.includes("chat-input"));
-    assert.ok(!complete.includes("sendChat"));
+    assert.ok(complete.includes("L.englishVoiceReady(text)"));
     assert.ok(!app.includes("再说一次结束"));
     assert.ok(!app.includes("中英文自动识别"));
     assert.ok(!app.includes("api.deepseek.com"));
-    assert.ok(html.includes("app.js?v=63"));
-    assert.ok(html.includes("logic.js?v=60"));
+    assert.ok(html.includes("app.js?v=64"));
+    assert.ok(html.includes("logic.js?v=61"));
     assert.ok(html.includes("lang-toggle"));
     assert.ok(html.includes("English"));
     assert.ok(!html.includes("中英文自动识别"));
     assert.ok(!html.includes("再说一次结束"));
-    assert.ok(sw.includes("xiaoshu-english-v59"));
-    assert.ok(sw.includes("/app.js?v=63"));
-    assert.ok(sw.includes("/logic.js?v=60"));
+    assert.ok(sw.includes("xiaoshu-english-v60"));
+    assert.ok(sw.includes("/app.js?v=64"));
+    assert.ok(sw.includes("/logic.js?v=61"));
   });
 
   await ok("语音收尾复用覆盖句尾的转写，漏掉句尾则立即发送完整录音", async () => {
@@ -810,6 +810,40 @@ async function main() {
 
       await new Promise(setImmediate);
       assert.deepStrictEqual(completed, ["完整句子"]);
+    }
+  });
+
+  await ok("完整英文语音按语速等待，仅自动发送未编辑的最终转写", () => {
+    const logic = require("./public/logic");
+    assert.strictEqual(logic.englishVoiceReady("Hello."), false);
+    assert.strictEqual(logic.englishVoiceReady("I want to."), false);
+    assert.strictEqual(logic.englishVoiceReady("I like apples."), true);
+    assert.strictEqual(logic.englishVoicePauseMs("Hello.", 500), 2400);
+    assert.ok(logic.englishVoicePauseMs("I like apples.", 900)
+      < logic.englishVoicePauseMs("I like apples.", 2200));
+
+    const app = fs.readFileSync(path.join(__dirname, "public", "app.js"), "utf8");
+    const source = app.slice(app.indexOf("  function completeTalk("), app.indexOf("  function pumpTalk("));
+    for (const [text, appliedSamples, inputValue, draft, autoSend, chatBusy, expected] of [
+      ["I like apples.", 1000, "", "", true, false, ["I like apples."]],
+      ["Hello.", 1000, "", "", true, false, []],
+      ["I like apples.", 900, "", "", true, false, []],
+      ["I like apples.", 1000, "edited", "", true, false, []],
+      ["I like apples.", 1000, "draft", "draft", true, false, []],
+      ["I like apples.", 1000, "", "", false, false, []],
+      ["I like apples.", 1000, "", "", true, true, []]
+    ]) {
+      const input = { value: inputValue };
+      const sent = [];
+      const sandbox = {
+        talk: { lastText: text, previewValue: draft, draft, autoSend, appliedSamples, lastVoiceSample: 1000 },
+        talkTick: null, chatBusy, L: logic, $: () => input,
+        updateMic() {}, setPlaceholder() {}, setSpeechHint() {}, clipHeard: (value) => value,
+        sendChat: () => sent.push(input.value)
+      };
+      vm.runInNewContext(source + "\ncompleteTalk();", sandbox);
+      assert.deepStrictEqual(sent, expected);
+      if (inputValue === "edited") assert.strictEqual(input.value, "edited");
     }
   });
 

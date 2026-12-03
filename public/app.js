@@ -1245,7 +1245,8 @@
     });
   }
 
-  function sendChat() {
+  function sendChat(fromVoice) {
+    var voiceMessage = fromVoice === true;
     if (chatBusy) return;
     var input = $("chat-input");
     var text = input.value.trim();
@@ -1305,7 +1306,9 @@
       .then(function () {
         chatBusy = false;
         $("chat-send").disabled = false;
-        $("chat-input").focus();
+        if (voiceMessage) {
+          if (phase === "idle") setSpeechHint(IDLE_SPEECH_HINT);
+        } else $("chat-input").focus();
       });
   }
 
@@ -1717,8 +1720,11 @@
 
   function showPartial(text) {
     var input = $("chat-input");
-    if (input) input.value = text;
-    if (!talk || !talk.finalizing) setSpeechHint("听到了：" + clipHeard(text));
+    if (input && input.value === talk.previewValue) {
+      talk.previewValue = talk.draft ? talk.draft + " " + text : text;
+      input.value = talk.previewValue;
+    }
+    setSpeechHint("正在聆听：" + clipHeard(text));
   }
 
   function pushSamples(ch) {
@@ -1736,6 +1742,7 @@
     }
     var floor = talk.noiseCount ? talk.noise / talk.noiseCount : 0.008;
     if (level >= Math.max(0.018, floor * 2.5)) {
+      if (!talk.heard) talk.firstVoiceSample = talk.samples - copy.length;
       talk.heard = true;
       talk.lastVoiceAt = Date.now();
       talk.lastVoiceSample = talk.samples;
@@ -1776,10 +1783,17 @@
       return;
     }
     var input = $("chat-input");
-    if (input) input.value = text;
+    var unchanged = input && input.value === session.previewValue;
+    if (unchanged) input.value = session.draft ? session.draft + " " + text : text;
     setSpeechHint("听到了：" + clipHeard(text));
-    // 只把转写留在输入框里，等小朋友自己点发送。
-    if (shadow) handleShadowResult();
+    if (shadow) {
+      if (unchanged) handleShadowResult();
+      else shadowTarget = null;
+    } else if (unchanged && !session.draft && session.autoSend && !chatBusy
+      && session.appliedSamples >= session.lastVoiceSample && L.englishVoiceReady(text)) {
+      setSpeechHint("正在发送语音消息…");
+      sendChat(true);
+    }
   }
 
   function pumpTalk(isFinal) {
@@ -1852,9 +1866,10 @@
     });
   }
 
-  function finishTalk() {
+  function finishTalk(autoSend) {
     if (!talk || talk.finalizing || phase !== "listening") return;
     talk.finalizing = true;
+    talk.autoSend = autoSend === true;
     talk.hold = false;
     phase = "recognizing";
     var chunks = recordChunks.slice();
@@ -1880,19 +1895,26 @@
     var rate = recordSampleRate || TARGET_RATE;
     var samples = talk.samples;
     var unsent = talk.sentOnce ? talk.lastVoiceSample - talk.sentSamples : samples;
+    var englishChat = talk.lang === "en" && !talk.shadow;
+    var silenceMs = englishChat
+      ? L.englishVoicePauseMs(talk.lastText, (talk.lastVoiceSample - talk.firstVoiceSample) * 1000 / rate)
+      : L.SPEECH_SILENCE_MS;
+    var silentForMs = talk.heard ? now - talk.lastVoiceAt : now - talk.startedAt;
     var step = L.speechStep({
       heard: talk.heard,
       hold: talk.hold,
       inflight: talk.inflight,
       sentOnce: talk.sentOnce,
       elapsedMs: now - talk.startedAt,
-      silentForMs: talk.heard ? now - talk.lastVoiceAt : now - talk.startedAt,
+      silentForMs: silentForMs,
+      silenceMs: silenceMs,
+      minPartialSec: englishChat && !talk.sentOnce ? 0.45 : L.SPEECH_PARTIAL_SEC,
       audioSec: rate ? samples / rate : 0,
       unsentSec: rate ? Math.max(0, unsent) / rate : 0,
       sinceSendMs: talk.sentOnce ? now - talk.lastSendAt : 0
     });
     if (step === "no-speech") { failTalk("没听到声音，再试一次"); return; }
-    if (step === "final") { finishTalk(); return; }
+    if (step === "final") { finishTalk(englishChat && !talk.hold && silentForMs >= silenceMs); return; }
     if (step === "partial") pumpTalk(false);
   }
 
@@ -1916,7 +1938,12 @@
     phase = "listening";
     recordChunks = [];
     recordSampleRate = recordCtx.sampleRate || TARGET_RATE;
+    var input = $("chat-input");
+    var draft = !opt.shadow && input ? input.value : "";
     talk = {
+      draft: draft,
+      previewValue: input ? input.value : "",
+      firstVoiceSample: 0,
       samples: 0,
       lastVoiceSample: 0,
       startedAt: Date.now(),
@@ -1942,6 +1969,7 @@
     setPlaceholder("我在听…");
     if (opt.shadow) setSpeechHint("跟读用英文识别，说完会自己停");
     else if (hold) setSpeechHint("按住说，松开就结束");
+    else if (talk.lang === "en") setSpeechHint("正在聆听，完整英文句子停顿后会自动发送");
     else setSpeechHint("我在听，说到的字会写进框里");
     if (!opt.shadow && window.speechSynthesis) {
       try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }

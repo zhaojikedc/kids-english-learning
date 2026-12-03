@@ -170,6 +170,23 @@
   var SPEECH_MAX_MS = 60000;
   var SPEECH_HOLD_MS = 350;
 
+  function englishVoiceWords(text) {
+    return String(text || "").toLowerCase().match(/[a-z]+(?:['’][a-z]+)*/g) || [];
+  }
+
+  function englishVoiceReady(text) {
+    var words = englishVoiceWords(text);
+    if (words.length < 3 || new Set(words).size < 3 || !/[.!?]["'”’)]*\s*$/.test(text)) return false;
+    return !/^(?:a|an|the|and|or|but|because|if|to|of|for|with|in|on|at|my|your|is|are|am|can|will)$/
+      .test(words[words.length - 1]);
+  }
+
+  function englishVoicePauseMs(text, spokenMs) {
+    if (!englishVoiceReady(text)) return 2400;
+    var msPerWord = spokenMs / englishVoiceWords(text).length;
+    return Math.round(Math.max(1500, Math.min(2400, 850 + 2 * msPerWord)));
+  }
+
   function speechStep(state) {
     var s = state || {};
     var heard = !!s.heard;
@@ -215,6 +232,8 @@
     SPEECH_MIN_SEC: SPEECH_MIN_SEC,
     SPEECH_MAX_MS: SPEECH_MAX_MS,
     SPEECH_HOLD_MS: SPEECH_HOLD_MS,
+    englishVoiceReady: englishVoiceReady,
+    englishVoicePauseMs: englishVoicePauseMs,
     speechStep: speechStep
   };
 });
