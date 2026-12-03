@@ -1646,9 +1646,7 @@
     setSpeechHint(IDLE_SPEECH_HINT);
   }
 
-  function sendWav(blob, lang, isFinal) {
-    var ctrl = typeof AbortController === "function" ? new AbortController() : null;
-    if (talk) talk.controller = ctrl;
+  function sendWav(blob, lang, isFinal, ctrl) {
     var timer = setTimeout(function () {
       if (ctrl) {
         ctrl.timedOut = true;
@@ -1727,6 +1725,7 @@
     if (!talk || phase !== "listening" || !ch || !ch.length) return;
     var copy = ch instanceof Float32Array ? new Float32Array(ch) : new Float32Array(ch);
     recordChunks.push(copy);
+    talk.samples += copy.length;
     var sum = 0;
     for (var i = 0; i < copy.length; i++) sum += copy[i] * copy[i];
     var level = Math.sqrt(sum / copy.length);
@@ -1739,12 +1738,13 @@
     if (level >= Math.max(0.018, floor * 2.5)) {
       talk.heard = true;
       talk.lastVoiceAt = Date.now();
+      talk.lastVoiceSample = talk.samples;
     }
   }
 
   function failTalk(message) {
-    if (talk && talk.controller) {
-      try { talk.controller.abort(); } catch (e) { /* ignore */ }
+    if (talk && talk.inflight && talk.inflight.controller) {
+      try { talk.inflight.controller.abort(); } catch (e) { /* ignore */ }
     }
     talk = null;
     pendingRelease = null;
@@ -1788,7 +1788,7 @@
     var rate = talk.rate || recordSampleRate || TARGET_RATE;
     var samples = countSamples(chunks);
     var sec = rate ? samples / rate : 0;
-    if (isFinal && talk.sentOnce && talk.sentSamples >= samples && talk.lastText) {
+    if (isFinal && talk.lastText && talk.appliedSamples >= talk.lastVoiceSample) {
       completeTalk();
       return;
     }
@@ -1813,34 +1813,34 @@
       if (isFinal) failTalk("识别失败，再试一次");
       return;
     }
-    talk.inflight = true;
+    var session = talk;
+    var request = { controller: typeof AbortController === "function" ? new AbortController() : null };
+    talk.inflight = request;
     talk.sentSamples = samples;
     talk.sentOnce = true;
     talk.lastSendAt = Date.now();
-    var gen = talk.gen;
-    var endSamples = samples;
-    sendWav(wav, talk.lang, !!isFinal).then(function (text) {
-      if (!talk || talk.gen !== gen) return;
-      talk.inflight = false;
-      if (text && endSamples >= talk.appliedSamples) {
-        talk.appliedSamples = endSamples;
-        talk.lastText = text;
-        showPartial(text);
+    sendWav(wav, session.lang, !!isFinal, request.controller).then(function (text) {
+      if (talk !== session || session.inflight !== request) return;
+      session.inflight = null;
+      if (text) {
+        session.appliedSamples = samples;
+        session.lastText = text;
       }
-      if (talk.finalizing) {
-        var total = countSamples(talk.frozen || []);
-        if (talk.sentSamples < total) pumpTalk(true);
-        else completeTalk();
+      if (session.finalizing) {
+        if (isFinal || (text && samples >= session.lastVoiceSample)) completeTalk();
+        else pumpTalk(true);
         return;
       }
+      if (text) showPartial(text);
       if (phase === "listening") liveTick();
     }).catch(function (err) {
-      if (!talk || talk.gen !== gen) return;
-      talk.inflight = false;
+      if (talk !== session || session.inflight !== request) return;
+      session.inflight = null;
       if (err && err.kind === "abort") return;
       if (err && err.kind === "auth") { failTalk(""); return; }
-      if (talk.finalizing) {
-        if (talk.lastText) completeTalk();
+      if (session.finalizing) {
+        if (!isFinal) pumpTalk(true);
+        else if (session.lastText) completeTalk();
         else failTalk((err && err.message) || "识别失败，再试一次");
         return;
       }
@@ -1865,6 +1865,12 @@
     updateMic();
     setPlaceholder("正在识别…");
     setSpeechHint("正在识别…");
+    // 预转写漏掉了句尾时，立即发送完整录音，避免等两次识别。
+    if (talk.inflight && talk.sentSamples < talk.lastVoiceSample) {
+      var previous = talk.inflight;
+      talk.inflight = null;
+      if (previous.controller) previous.controller.abort();
+    }
     pumpTalk(true);
   }
 
@@ -1872,7 +1878,8 @@
     if (!talk || phase !== "listening" || talk.finalizing) return;
     var now = Date.now();
     var rate = recordSampleRate || TARGET_RATE;
-    var samples = countSamples(recordChunks);
+    var samples = talk.samples;
+    var unsent = talk.sentOnce ? talk.lastVoiceSample - talk.sentSamples : samples;
     var step = L.speechStep({
       heard: talk.heard,
       hold: talk.hold,
@@ -1881,7 +1888,7 @@
       elapsedMs: now - talk.startedAt,
       silentForMs: talk.heard ? now - talk.lastVoiceAt : now - talk.startedAt,
       audioSec: rate ? samples / rate : 0,
-      unsentSec: rate ? Math.max(0, samples - talk.sentSamples) / rate : 0,
+      unsentSec: rate ? Math.max(0, unsent) / rate : 0,
       sinceSendMs: talk.sentOnce ? now - talk.lastSendAt : 0
     });
     if (step === "no-speech") { failTalk("没听到声音，再试一次"); return; }
@@ -1910,11 +1917,12 @@
     recordChunks = [];
     recordSampleRate = recordCtx.sampleRate || TARGET_RATE;
     talk = {
-      gen: micGen,
+      samples: 0,
+      lastVoiceSample: 0,
       startedAt: Date.now(),
       lastVoiceAt: Date.now(),
       heard: false,
-      inflight: false,
+      inflight: null,
       sentSamples: 0,
       appliedSamples: -1,
       lastSendAt: 0,
@@ -1927,7 +1935,6 @@
       noise: 0,
       noiseCount: 0,
       warned: false,
-      controller: null,
       frozen: null,
       rate: recordSampleRate
     };
