@@ -746,15 +746,71 @@ async function main() {
     assert.ok(!app.includes("再说一次结束"));
     assert.ok(!app.includes("中英文自动识别"));
     assert.ok(!app.includes("api.deepseek.com"));
-    assert.ok(html.includes("app.js?v=62"));
+    assert.ok(html.includes("app.js?v=63"));
     assert.ok(html.includes("logic.js?v=60"));
     assert.ok(html.includes("lang-toggle"));
     assert.ok(html.includes("English"));
     assert.ok(!html.includes("中英文自动识别"));
     assert.ok(!html.includes("再说一次结束"));
-    assert.ok(sw.includes("xiaoshu-english-v58"));
-    assert.ok(sw.includes("/app.js?v=62"));
+    assert.ok(sw.includes("xiaoshu-english-v59"));
+    assert.ok(sw.includes("/app.js?v=63"));
     assert.ok(sw.includes("/logic.js?v=60"));
+  });
+
+  await ok("语音收尾复用覆盖句尾的转写，漏掉句尾则立即发送完整录音", async () => {
+    const app = fs.readFileSync(path.join(__dirname, "public", "app.js"), "utf8");
+    const source = app.slice(app.indexOf("  function pumpTalk("), app.indexOf("  function liveTick("));
+    for (const scenario of ["silence", "new-speech", "failed-partial"]) {
+      const requests = [];
+      const completed = [];
+      const sandbox = {
+        AbortController,
+        talk: { inflight: null, lastVoiceSample: 16000, lang: "en" },
+        phase: "listening",
+        recordChunks: [new Float32Array(16000)],
+        recordSampleRate: 16000,
+        L: { SPEECH_MIN_SEC: 0.28 },
+        countSamples: (chunks) => chunks.reduce((sum, chunk) => sum + chunk.length, 0),
+        wavFromChunks: (chunks) => ({ size: 44 + chunks.reduce((sum, chunk) => sum + chunk.length, 0) * 2 }),
+        completeTalk: () => { completed.push(sandbox.talk.lastText); sandbox.talk = null; },
+        failTalk: (message) => assert.fail(message),
+        showPartial() {},
+        releaseMic() {},
+        updateMic() {},
+        setPlaceholder() {},
+        setSpeechHint() {},
+        sendWav: (wav, lang, final, ctrl) => new Promise((resolve, reject) => {
+          requests.push({ wav, lang, final, ctrl, resolve, reject });
+        })
+      };
+      vm.createContext(sandbox);
+      vm.runInContext(source, sandbox);
+      sandbox.pumpTalk(false);
+      sandbox.recordChunks.push(new Float32Array(8000));
+      if (scenario === "new-speech") sandbox.talk.lastVoiceSample = 24000;
+      sandbox.finishTalk();
+
+      if (scenario === "silence") {
+        assert.strictEqual(requests.length, 1);
+        requests[0].resolve("完整句子");
+      } else {
+        if (scenario === "failed-partial") {
+          assert.strictEqual(requests.length, 1);
+          requests[0].reject(new Error("timeout"));
+          await new Promise(setImmediate);
+        } else {
+          assert.ok(requests[0].ctrl.signal.aborted);
+          requests[0].resolve("旧结果");
+        }
+        assert.strictEqual(requests.length, 2);
+        assert.strictEqual(requests[1].final, true);
+        assert.strictEqual(requests[1].wav.size, 48044);
+        requests[1].resolve("完整句子");
+      }
+
+      await new Promise(setImmediate);
+      assert.deepStrictEqual(completed, ["完整句子"]);
+    }
   });
 
   await ok("聊天和识图请求关掉思考模式，并使用当前官方模型", async () => {
