@@ -1793,6 +1793,8 @@
       && session.appliedSamples >= session.lastVoiceSample && L.englishVoiceReady(text)) {
       setSpeechHint("正在发送语音消息…");
       sendChat(true);
+    } else if (session.autoSend && unchanged) {
+      setSpeechHint("已转写，点发送即可发出");
     }
   }
 

@@ -746,15 +746,15 @@ async function main() {
     assert.ok(!app.includes("再说一次结束"));
     assert.ok(!app.includes("中英文自动识别"));
     assert.ok(!app.includes("api.deepseek.com"));
-    assert.ok(html.includes("app.js?v=64"));
-    assert.ok(html.includes("logic.js?v=61"));
+    assert.ok(html.includes("app.js?v=65"));
+    assert.ok(html.includes("logic.js?v=62"));
     assert.ok(html.includes("lang-toggle"));
     assert.ok(html.includes("English"));
     assert.ok(!html.includes("中英文自动识别"));
     assert.ok(!html.includes("再说一次结束"));
-    assert.ok(sw.includes("xiaoshu-english-v60"));
-    assert.ok(sw.includes("/app.js?v=64"));
-    assert.ok(sw.includes("/logic.js?v=61"));
+    assert.ok(sw.includes("xiaoshu-english-v61"));
+    assert.ok(sw.includes("/app.js?v=65"));
+    assert.ok(sw.includes("/logic.js?v=62"));
   });
 
   await ok("语音收尾复用覆盖句尾的转写，漏掉句尾则立即发送完整录音", async () => {
@@ -818,6 +818,11 @@ async function main() {
     assert.strictEqual(logic.englishVoiceReady("Hello."), false);
     assert.strictEqual(logic.englishVoiceReady("I want to."), false);
     assert.strictEqual(logic.englishVoiceReady("I like apples."), true);
+    assert.strictEqual(logic.englishVoiceReady("I like apples"), true);
+    assert.strictEqual(logic.englishVoiceReady("Where is my book"), true);
+    assert.strictEqual(logic.englishVoiceReady("the big dog"), false);
+    assert.strictEqual(logic.englishVoiceReady("I want to"), false);
+    assert.strictEqual(logic.englishVoicePauseMs("I like apples", 900), 2400);
     assert.strictEqual(logic.englishVoicePauseMs("Hello.", 500), 2400);
     assert.ok(logic.englishVoicePauseMs("I like apples.", 900)
       < logic.englishVoicePauseMs("I like apples.", 2200));
@@ -826,6 +831,7 @@ async function main() {
     const source = app.slice(app.indexOf("  function completeTalk("), app.indexOf("  function pumpTalk("));
     for (const [text, appliedSamples, inputValue, draft, autoSend, chatBusy, expected] of [
       ["I like apples.", 1000, "", "", true, false, ["I like apples."]],
+      ["I like apples", 1000, "", "", true, false, ["I like apples"]],
       ["Hello.", 1000, "", "", true, false, []],
       ["I like apples.", 900, "", "", true, false, []],
       ["I like apples.", 1000, "edited", "", true, false, []],
